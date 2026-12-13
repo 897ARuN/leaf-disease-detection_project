@@ -6,6 +6,7 @@ __pycache__/
 
 # ─── Large data files (too big for GitHub) ───
 output/
+metadata/
 PlantVillage/
 PlantDoc-Dataset/
 leaddisease-images/
