@@ -1,15 +1,24 @@
 import os
 import pickle
 import numpy as np
-import tensorflow as tf
 from fastapi import FastAPI, File, UploadFile, Request, Response, Depends, HTTPException, status
 from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from tensorflow.keras.applications.resnet50 import ResNet50, preprocess_input
-from tensorflow.keras.preprocessing.image import img_to_array
-from tensorflow.keras.models import load_model
 from PIL import Image
+
+try:
+    import tflite_runtime.interpreter as tflite
+except ImportError:
+    import tensorflow.lite as tflite
+
+def preprocess_input(x: np.ndarray) -> np.ndarray:
+    """ResNet50 Caffe-style preprocessing: RGB -> BGR, subtract ImageNet mean."""
+    x = x[..., ::-1]
+    x[..., 0] -= 103.939
+    x[..., 1] -= 116.779
+    x[..., 2] -= 123.68
+    return x
 from pydantic import BaseModel, EmailStr
 import io
 import motor.motor_asyncio
@@ -33,7 +42,7 @@ except ImportError:
 PROJECT_DIR = os.path.abspath(os.path.dirname(__file__))
 OUTPUT_DIR = os.path.join(PROJECT_DIR, "output")
 METADATA_PATH = os.path.join(OUTPUT_DIR, "metadata.pkl")
-MODEL_PATH = os.path.join(OUTPUT_DIR, "disease_classifier_finetuned.keras")
+MODEL_PATH = os.path.join(OUTPUT_DIR, "disease_classifier_finetuned.tflite")
 STATIC_DIR = os.path.join(PROJECT_DIR, "static")
 TEMPLATES_DIR = os.path.join(PROJECT_DIR, "templates")
 
@@ -108,21 +117,19 @@ def load_resources():
             meta = pickle.load(f)
             models["idx_to_class"] = meta['idx_to_class']
     
-    # Load Classifier
+    # Load TFLite Classifier
     if os.path.exists(MODEL_PATH):
-        models["classifier"] = load_model(MODEL_PATH)
-        shape = models["classifier"].input_shape
-        if isinstance(shape, list):
-            shape = shape[0]
-        
-        models["is_image_based"] = (len(shape) == 4)
-        
-        if models["is_image_based"]:
-            models["input_shape"] = (shape[1], shape[2])
-        else:
-            print("Detected Feature-based model. Loading ResNet...")
-            models["input_shape"] = (224, 224)  # Default for ResNet50
-            models["feature_extractor"] = ResNet50(weights='imagenet', include_top=False, pooling='avg')
+        interpreter = tflite.Interpreter(model_path=MODEL_PATH)
+        interpreter.allocate_tensors()
+        input_details = interpreter.get_input_details()
+        output_details = interpreter.get_output_details()
+        shape = input_details[0]["shape"]
+        models["classifier"] = interpreter
+        models["input_details"] = input_details
+        models["output_details"] = output_details
+        models["is_image_based"] = True
+        models["input_shape"] = (int(shape[1]), int(shape[2]))
+        print(f"  ✓ TFLite model loaded (input_shape={models['input_shape']})")
     else:
         print("WARNING: Model file not found at", MODEL_PATH)
     
@@ -315,16 +322,15 @@ async def predict(request: Request, file: UploadFile = File(...)):
     final_img = processed_img.resize(target_size)
     
     # Convert to array
-    img_array = img_to_array(final_img)
+    img_array = np.asarray(final_img, dtype=np.float32)
     img_array = np.expand_dims(img_array, axis=0)
     img_array = preprocess_input(img_array)
     
-    # Predict
-    if models["is_image_based"]:
-        predictions = models["classifier"].predict(img_array, verbose=0)
-    else:
-        features = models["feature_extractor"].predict(img_array, verbose=0)
-        predictions = models["classifier"].predict(features, verbose=0)
+    # Predict via TFLite
+    interpreter = models["classifier"]
+    interpreter.set_tensor(models["input_details"][0]["index"], img_array)
+    interpreter.invoke()
+    predictions = interpreter.get_tensor(models["output_details"][0]["index"])
     
     # Results
     predicted_idx = np.argmax(predictions[0])

@@ -13,7 +13,7 @@ HF_REPO_BASE = os.getenv(
 )
 
 FILES_TO_DOWNLOAD = {
-    "disease_classifier_finetuned.keras": "output/disease_classifier_finetuned.keras",
+    "disease_classifier_finetuned.tflite": "output/disease_classifier_finetuned.tflite",
     "metadata.pkl": "output/metadata.pkl",
 }
 
