@@ -75,8 +75,6 @@ This upserts all 38 plant/disease descriptions, severity levels, and prevention 
 uvicorn app:app --host 0.0.0.0 --port 8000
 ```
 
-Open http://localhost:8000
-
 ## Deployment (Render + Docker)
 
 1. Push to GitHub.
